@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 void main() {
   runApp(const HuangguoVIPApp());
@@ -368,7 +370,7 @@ class DramaCard extends StatelessWidget {
                 errorBuilder: (context, error, stackTrace) {
                   return Container(
                     color: Colors.grey[800],
-                    child: const Center(child: Icon(Icons.error)),
+                    child: const Center(child: Text('封面暂不可用', style: TextStyle(fontSize: 11, color: Colors.grey))),
                   );
                 },
               ),
@@ -429,6 +431,18 @@ class _DetailPageState extends State<DetailPage> {
   List<int> _episodes = [];
   bool _loading = true;
 
+  Uri get _webUrl => Uri.https('huangguoai.com', '/video/${widget.dramaId}/');
+
+  void _openWebPlayer() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => WebPlayerPage(
+      url: _webUrl,
+      title: _drama?['title']?.toString() ?? '网页播放器',
+    )));
+  }
+
+  int _intValue(dynamic value, [int fallback = 0]) =>
+      value is num ? value.toInt() : int.tryParse(value.toString()) ?? fallback;
+
   @override
   void initState() {
     super.initState();
@@ -440,7 +454,7 @@ class _DetailPageState extends State<DetailPage> {
 
     try {
       final response = await http.get(
-        Uri.parse('https://huangguoai.com/video/${widget.dramaId}/'),
+        _webUrl,
         headers: {
           'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15',
         },
@@ -454,10 +468,23 @@ class _DetailPageState extends State<DetailPage> {
           final jsonStr = match.group(1)!;
           final data = json.decode(jsonStr);
           final tracking = data['tracking'] as Map<String, dynamic>?;
-          final totalEp = tracking?['total_episode'] ?? 1;
-          final epPlaySrcs = data['epPlaySrcs'] as Map<String, dynamic>?;
-          final availableEps = epPlaySrcs?.keys.length ?? 0;
-          final isFinished = availableEps >= totalEp || data['is_finished'] == true;
+          final totalEp = _intValue(tracking?['total_episode'], _intValue(data['episode_count'], 1));
+          final rawSources = data['epPlaySrcs'];
+          final epPlaySrcs = <String, dynamic>{};
+          if (rawSources is Map) {
+            for (final entry in rawSources.entries) {
+              final key = entry.key.toString();
+              final value = entry.value;
+              if (int.tryParse(key) != null && value is String && value.isNotEmpty) {
+                final url = Uri.tryParse(value);
+                if (url != null && url.scheme == 'https' && url.host.isNotEmpty) {
+                  epPlaySrcs[key] = value;
+                }
+              }
+            }
+          }
+          final availableEps = epPlaySrcs.length;
+          final isFinished = data['is_finished'] == true || _intValue(data['is_finished']) == 1 || (totalEp > 0 && availableEps >= totalEp);
 
           if (!mounted) return;
           setState(() {
@@ -466,15 +493,15 @@ class _DetailPageState extends State<DetailPage> {
               'title': data['title'] ?? '',
               'cover': data['posterSrc'] ?? '',
               'desc': data['description'] ?? '',
-              'tags': data['tags'] ?? [],
+              'tags': data['tags'] is List ? data['tags'] : [],
               'totalEpisodes': totalEp,
               'availableEpisodes': availableEps,
               'isFinished': isFinished,
-              'epPlaySrcs': epPlaySrcs ?? {},
+              'epPlaySrcs': epPlaySrcs,
               'score': data['score'] ?? 0,
             };
-            _episodes = (epPlaySrcs?.keys ?? [])
-                .map((e) => int.parse(e.toString()))
+            _episodes = epPlaySrcs.keys
+                .map((e) => int.parse(e))
                 .toList()
               ..sort();
             _loading = false;
@@ -492,17 +519,20 @@ class _DetailPageState extends State<DetailPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(_drama?['title'] ?? '加载中...'),
+        title: Text(_drama?['title'] ?? '短剧详情'),
+        actions: [IconButton(tooltip: '网页播放器', onPressed: _openWebPlayer, icon: const Icon(Icons.play_circle_outline))],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _drama == null
-              ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const Text('详情加载失败'), ElevatedButton(onPressed: _loadDetail, child: const Text('重试'))]))
+              ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const Text('详情加载失败'), ElevatedButton(onPressed: _loadDetail, child: const Text('重试')), FilledButton(onPressed: _openWebPlayer, child: const Text('打开网页播放器'))]))
               : SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Image.network(_drama!['cover']),
+                      if ((_drama!['cover'] as String).isNotEmpty)
+                        Image.network(_drama!['cover'], height: 220, width: double.infinity, fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => const SizedBox(height: 72, child: Center(child: Text('封面暂不可用')))),
                       Padding(
                         padding: const EdgeInsets.all(16),
                         child: Column(
@@ -548,6 +578,14 @@ class _DetailPageState extends State<DetailPage> {
                               style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                             ),
                             const SizedBox(height: 8),
+                            SizedBox(width: double.infinity, child: FilledButton.icon(
+                              onPressed: _openWebPlayer,
+                              icon: const Icon(Icons.play_circle_outline),
+                              label: const Text('打开网页选集与播放'),
+                            )),
+                            if (_episodes.isEmpty)
+                              const Padding(padding: EdgeInsets.only(top: 8), child: Text('请在网页播放器中选择剧集。')),
+                            const SizedBox(height: 8),
                             Wrap(
                               spacing: 8,
                               runSpacing: 8,
@@ -576,6 +614,92 @@ class _DetailPageState extends State<DetailPage> {
                 ),
     );
   }
+}
+
+class WebPlayerPage extends StatefulWidget {
+  final Uri url;
+  final String title;
+
+  const WebPlayerPage({super.key, required this.url, required this.title});
+
+  @override
+  State<WebPlayerPage> createState() => _WebPlayerPageState();
+}
+
+class _WebPlayerPageState extends State<WebPlayerPage> {
+  late final WebViewController _controller;
+  int _progress = 0;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(NavigationDelegate(
+        onNavigationRequest: (request) {
+          final target = Uri.tryParse(request.url);
+          return target != null && target.scheme == 'https'
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent;
+        },
+        onPageStarted: (_) {
+          if (mounted) setState(() { _error = null; _progress = 0; });
+        },
+        onProgress: (progress) {
+          if (mounted) setState(() => _progress = progress);
+        },
+        onPageFinished: (_) {
+          if (mounted) setState(() => _progress = 100);
+        },
+        onWebResourceError: (error) {
+          if (mounted && error.isForMainFrame == true) {
+            setState(() {
+              _error = '网页加载失败（${error.errorCode}）';
+              _progress = 100;
+            });
+          }
+        },
+      ))
+      ..loadRequest(widget.url);
+  }
+
+  Future<void> _openInBrowser() async {
+    try {
+      final opened = await launchUrl(widget.url, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法打开外部浏览器')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('无法打开外部浏览器')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(widget.title, overflow: TextOverflow.ellipsis),
+      actions: [
+        IconButton(tooltip: '刷新', icon: const Icon(Icons.refresh), onPressed: () => _controller.reload()),
+        IconButton(tooltip: '在浏览器中打开', icon: const Icon(Icons.open_in_browser), onPressed: _openInBrowser),
+      ],
+    ),
+    body: Column(children: [
+      if (_progress < 100) LinearProgressIndicator(value: _progress / 100),
+      Expanded(
+        child: _error == null
+          ? WebViewWidget(controller: _controller)
+          : Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(_error!),
+              const SizedBox(height: 12),
+              ElevatedButton(onPressed: () => _controller.loadRequest(widget.url), child: const Text('重试')),
+              TextButton(onPressed: _openInBrowser, child: const Text('在浏览器中打开')),
+            ])),
+      ),
+    ]),
+  );
 }
 
 class PlayerPage extends StatefulWidget {
