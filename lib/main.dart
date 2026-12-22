@@ -17,7 +17,9 @@ class HuangguoVIPApp extends StatelessWidget {
     return MaterialApp(
       title: '黄果短剧 VIP版',
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.amber),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.amber, brightness: Brightness.dark,
+        ),
         useMaterial3: true,
         brightness: Brightness.dark,
       ),
@@ -36,6 +38,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final List<Map<String, dynamic>> _dramas = [];
   bool _loading = true;
+  String? _loadError;
   int _currentPage = 1;
   final int _totalPages = 144;
   String _filterStatus = 'all';
@@ -56,65 +59,110 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _loadVIPStatus() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
       _isVIP = prefs.getBool('isVIP') ?? true;
     });
   }
 
-  Future<void> _loadDramas() async {
-    setState(() => _loading = true);
+  int? _asInt(dynamic value) =>
+      value is num ? value.toInt() : int.tryParse(value.toString());
 
+  double _asDouble(dynamic value) =>
+      value is num ? value.toDouble() : double.tryParse(value.toString()) ?? 0;
+
+  Future<void> _loadDramas() async {
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+
+    final errors = <String>[];
     for (final apiBase in _apiBases) {
+      final host = Uri.parse(apiBase).host;
       try {
         final params = <String, String>{
           'page': _currentPage.toString(),
-          if (_filterSort == 'hot') 'sort': 'hot',
-          if (_filterSort == 'new') 'sort': 'new',
+          'sort': _filterSort,
           if (_filterStatus == 'completed') 'is_finished': '1',
           if (_filterStatus == 'unfinished') 'is_finished': '0',
         };
-
         final uri = Uri.parse('$apiBase/api/videos').replace(queryParameters: params);
-        final response = await http.get(
-          uri,
-          headers: {
-            'Accept': 'application/json',
-            'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15',
-          },
-        ).timeout(const Duration(seconds: 10));
+        final response = await http.get(uri, headers: {
+          'Accept': 'application/json',
+          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15',
+        }).timeout(const Duration(seconds: 12));
 
-        if (response.statusCode == 200) {
-          final data = json.decode(response.body);
-          if (data['status'] == 1 && data['data'] != null) {
-            final items = data['data']['items'] as List<dynamic>?;
-            if (items != null) {
-              setState(() {
-                _dramas.clear();
-                for (final item in items) {
-                  _dramas.add({
-                    'id': item['id'],
-                    'title': item['title'] ?? '',
-                    'cover': item['cover'] ?? '',
-                    'score': (item['score'] ?? 0).toDouble(),
-                    'episodes': item['episode_count'] ?? 1,
-                    'isFinished': item['is_finished'] == true || item['is_finished'] == 1,
-                    'tags': item['tags'] ?? [],
-                    'desc': item['description'] ?? '',
-                  });
-                }
-                _loading = false;
-              });
-              return;
+        if (response.statusCode != 200) {
+          errors.add('$host：HTTP ${response.statusCode}');
+          continue;
+        }
+        final data = json.decode(utf8.decode(response.bodyBytes));
+        if (data is! Map || data['data'] is! Map) {
+          errors.add('$host：接口返回的数据结构不正确');
+          continue;
+        }
+        if (_asInt(data['status']) != 1) {
+          errors.add('$host：接口没有返回成功状态 (${data['status']})');
+          continue;
+        }
+        final items = data['data']['items'];
+        if (items is! List) {
+          errors.add('$host：未返回剧集列表');
+          continue;
+        }
+        final parsed = <Map<String, dynamic>>[];
+        for (final item in items) {
+          if (item is! Map) continue;
+          final id = _asInt(item['id']);
+          if (id == null) continue;
+          final cover = item['cover']?.toString() ?? '';
+          String coverUrl = '';
+          try {
+            if (cover.isNotEmpty) coverUrl = uri.resolve(cover).toString();
+          } catch (_) {}
+          parsed.add({
+            'id': id,
+            'title': item['title']?.toString() ?? '',
+            'cover': coverUrl,
+            'score': _asDouble(item['score']),
+            'episodes': _asInt(item['episode_count']) ?? 1,
+            'isFinished': item['is_finished'] == true || _asInt(item['is_finished']) == 1,
+            'tags': item['tags'] is List ? item['tags'] : [],
+            'desc': item['description']?.toString() ?? '',
+          });
+        }
+        if (parsed.isEmpty) {
+          errors.add('$host：接口返回的剧集列表为空或格式不兼容');
+          continue;
+        }
+        if (!mounted) return;
+        setState(() {
+          if (_currentPage == 1) _dramas.clear();
+          for (final drama in parsed) {
+            if (!_dramas.any((existing) => existing['id'] == drama['id'])) {
+              _dramas.add(drama);
             }
           }
-        }
+          _loading = false;
+          _loadError = null;
+        });
+        return;
+      } on TimeoutException {
+        errors.add('$host：连接超时');
+      } on FormatException {
+        errors.add('$host：响应不是有效 JSON');
       } catch (e) {
-        print('API error: $e');
-        continue;
+        errors.add('$host：网络或数据错误（${e.runtimeType}）');
       }
     }
 
-    setState(() => _loading = false);
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _loadError = errors.join('\n');
+    });
   }
 
   @override
@@ -145,6 +193,11 @@ class _HomePageState extends State<HomePage> {
         ),
         actions: [
           IconButton(
+            tooltip: '刷新',
+            onPressed: _loading ? null : () { _currentPage = 1; _loadDramas(); },
+            icon: const Icon(Icons.refresh),
+          ),
+          IconButton(
             icon: const Icon(Icons.filter_list),
             onPressed: _showFilterDialog,
           ),
@@ -159,7 +212,25 @@ class _HomePageState extends State<HomePage> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : GridView.builder(
+          : _loadError != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.cloud_off, size: 48),
+                        const SizedBox(height: 16),
+                        const Text('无法加载短剧', style: TextStyle(fontSize: 18)),
+                        const SizedBox(height: 12),
+                        SelectableText(_loadError!, textAlign: TextAlign.center),
+                        const SizedBox(height: 16),
+                        ElevatedButton(onPressed: _loadDramas, child: const Text('重试')),
+                      ],
+                    ),
+                  ),
+                )
+              : GridView.builder(
               gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: 3,
                 childAspectRatio: 3 / 4,
