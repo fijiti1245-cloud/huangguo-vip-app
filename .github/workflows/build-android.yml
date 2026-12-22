@@ -2,8 +2,8 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [android-load-fix]
-    paths: ['.github/workflows/build-android.yml', 'lib/**']
+    branches: [android-web-player]
+    paths: ['.github/workflows/build-android.yml', 'lib/**', 'pubspec.yaml']
 permissions:
   contents: read
 jobs:
@@ -48,10 +48,10 @@ jobs:
               root.insert(0, ET.Element('uses-permission', {'{'+namespace+'}name': permission}))
           tree.write(manifest, encoding='utf-8', xml_declaration=True)
       - run: flutter pub get
-      - run: flutter build apk --release --build-number=2
+      - run: flutter build apk --release --build-number=3
       - uses: actions/upload-artifact@v4
         with:
-          name: huangguo-android-apk-fixed
+          name: huangguo-android-web-player
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 7
