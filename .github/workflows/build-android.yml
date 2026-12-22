@@ -1,0 +1,60 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-android.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: wlx219/huangguo-vip-app
+          ref: fe6bdbcfbf697fc26fd8bd4a7c38fe8e4ba74f3b
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+      - name: Repair portable Android configuration
+        shell: python
+        run: |
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import xml.etree.ElementTree as ET
+          source = Path.cwd()
+          subprocess.run(['flutter', 'create', '--platforms=android', '--org=com.huangguo', '--project-name=huangguo_vip', '--no-pub', '/tmp/android-template'], check=True)
+          template = Path('/tmp/android-template/android')
+          for relative in ['settings.gradle', 'build.gradle', 'gradlew', 'gradlew.bat', 'gradle/wrapper/gradle-wrapper.jar', 'gradle/wrapper/gradle-wrapper.properties']:
+              destination = source / 'android' / relative
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              if (template / relative).exists():
+                  shutil.copy2(template / relative, destination)
+          if (source / 'android/gradlew').exists():
+              (source / 'android/gradlew').chmod(0o755)
+          manifest = source / 'android/app/src/main/AndroidManifest.xml'
+          namespace = 'http://schemas.android.com/apk/res/android'
+          ET.register_namespace('android', namespace)
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+          permission = 'android.permission.INTERNET'
+          if not any(node.get('{'+namespace+'}name') == permission for node in root.findall('uses-permission')):
+              root.insert(0, ET.Element('uses-permission', {'{'+namespace+'}name': permission}))
+          tree.write(manifest, encoding='utf-8', xml_declaration=True)
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: huangguo-android-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
