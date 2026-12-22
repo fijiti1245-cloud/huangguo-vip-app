@@ -2,8 +2,8 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths: ['.github/workflows/build-android.yml']
+    branches: [android-load-fix]
+    paths: ['.github/workflows/build-android.yml', 'lib/**']
 permissions:
   contents: read
 jobs:
@@ -12,9 +12,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with:
-          repository: wlx219/huangguo-vip-app
-          ref: fe6bdbcfbf697fc26fd8bd4a7c38fe8e4ba74f3b
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -51,10 +48,10 @@ jobs:
               root.insert(0, ET.Element('uses-permission', {'{'+namespace+'}name': permission}))
           tree.write(manifest, encoding='utf-8', xml_declaration=True)
       - run: flutter pub get
-      - run: flutter build apk --release
+      - run: flutter build apk --release --build-number=2
       - uses: actions/upload-artifact@v4
         with:
-          name: huangguo-android-apk
+          name: huangguo-android-apk-fixed
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 7
