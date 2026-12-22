@@ -447,8 +447,8 @@ class _DetailPageState extends State<DetailPage> {
       ).timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
-        final html = response.body;
-        final match = RegExp(r'<script[^>]*id="videoInitialData"[^>]*>(.*?)</script>')
+        final html = utf8.decode(response.bodyBytes);
+        final match = RegExp(r'<script[^>]*id="videoInitialData"[^>]*>(.*?)</script>', dotAll: true)
             .firstMatch(html);
         if (match != null) {
           final jsonStr = match.group(1)!;
@@ -459,6 +459,7 @@ class _DetailPageState extends State<DetailPage> {
           final availableEps = epPlaySrcs?.keys.length ?? 0;
           final isFinished = availableEps >= totalEp || data['is_finished'] == true;
 
+          if (!mounted) return;
           setState(() {
             _drama = {
               'id': widget.dramaId,
@@ -482,7 +483,8 @@ class _DetailPageState extends State<DetailPage> {
       }
     } catch (e) {
       print('Detail error: $e');
-      setState(() => _loading = false);
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -495,7 +497,7 @@ class _DetailPageState extends State<DetailPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _drama == null
-              ? const Center(child: Text('加载失败'))
+              ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const Text('详情加载失败'), ElevatedButton(onPressed: _loadDetail, child: const Text('重试'))]))
               : SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -597,6 +599,7 @@ class PlayerPage extends StatefulWidget {
 class _PlayerPageState extends State<PlayerPage> {
   VideoPlayerController? _controller;
   bool _loading = true;
+  String? _playerError;
   Timer? _timer;
 
   @override
@@ -607,24 +610,39 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _initPlayer() async {
-    final videoUrl = widget.epPlaySrcs[widget.episode.toString()] as String?;
-    if (videoUrl == null) {
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _playerError = null;
+    });
+    try {
+      final videoUrl = widget.epPlaySrcs[widget.episode.toString()];
+      if (videoUrl is! String || videoUrl.isEmpty) {
+        throw const FormatException('未找到播放地址');
+      }
+
+      await _controller?.dispose();
+      if (!mounted) return;
+      final controller = VideoPlayerController.networkUrl(Uri.parse(videoUrl));
+      _controller = controller;
+      await controller.initialize().timeout(const Duration(seconds: 25));
+      if (!mounted) return;
+      await controller.play();
+      final prefs = await SharedPreferences.getInstance();
+      final savedTime = prefs.getDouble('progress_${widget.dramaId}_${widget.episode}');
+      if (!mounted) return;
+      if (savedTime != null && savedTime > 0) {
+        await controller.seekTo(Duration(seconds: savedTime.toInt()));
+      }
+      if (!mounted) return;
       setState(() => _loading = false);
-      return;
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _playerError = '视频加载失败（${e.runtimeType}）';
+        _loading = false;
+      });
     }
-
-    _controller = VideoPlayerController.networkUrl(Uri.parse(videoUrl));
-    await _controller!.initialize();
-    await _controller!.play();
-
-    // 恢复上次进度
-    final prefs = await SharedPreferences.getInstance();
-    final savedTime = prefs.getDouble('progress_${widget.dramaId}_${widget.episode}');
-    if (savedTime != null && savedTime > 0) {
-      _controller!.seekTo(Duration(seconds: savedTime.toInt()));
-    }
-
-    setState(() => _loading = false);
   }
 
   void _startProgressTimer() {
@@ -662,7 +680,9 @@ class _PlayerPageState extends State<PlayerPage> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : Column(
+          : _playerError != null || _controller == null
+              ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Text(_playerError ?? '视频不可用'), ElevatedButton(onPressed: _initPlayer, child: const Text('重试'))]))
+              : Column(
               children: [
                 AspectRatio(
                   aspectRatio: _controller!.value.aspectRatio,
